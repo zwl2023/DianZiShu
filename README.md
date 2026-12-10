@@ -18,7 +18,7 @@
 ## 🚀 在线体验
 
 无需下载，直接在浏览器中体验：
-👉 **[点击这里查看在线演示](https://zwl2023.github.io/threejs-page-flip/)** *(注：部署完 GitHub Pages 后替换为你真实的链接)*
+👉 **[点击这里查看在线演示](https://zwl2023.github.io/DianZiShu/)** *(注：部署完 GitHub Pages 后替换为你真实的链接)*
 
 ## 💻 本地运行
 
