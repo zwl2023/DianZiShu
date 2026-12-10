@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Three.js 物理真实翻页（拒绝拉伸）</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #1a1a1a; display: flex; justify-content: center; align-items: center; height: 100vh; }
+        canvas { display: block; }
+        #ui {
+            position: absolute; bottom: 30px; width: 100%; text-align: center;
+            font-family: sans-serif; color: #fff; pointer-events: none; z-index: 10;
+        }
+        .btn {
+            pointer-events: auto; display: inline-block; padding: 12px 30px;
+            background: rgba(255,255,255,0.1); border: 1px solid rgba(255,255,255,0.3); 
+            border-radius: 30px; cursor: pointer; margin: 0 15px; 
+            backdrop-filter: blur(10px); transition: all 0.3s;
+            user-select: none;
+        }
+        .btn:hover { background: rgba(255,255,255,0.3); }
+        .btn:disabled { opacity: 0.3; cursor: not-allowed; }
+    </style>
+</head>
+<body>
+
+    <div id="ui">
+        <span class="btn" id="prevBtn">上一页</span>
+        <span class="btn" id="nextBtn">下一页</span>
+    </div>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.2/gsap.min.js"></script>
+
+    <script>
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x1a1a1a);
+
+        const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 1000);
+        camera.position.set(0, 0, 8.5); 
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(window.devicePixelRatio);
+        document.body.appendChild(renderer.domElement);
+
+        const ambientLight = new THREE.AmbientLight(0xffffff, 0.65);
+        scene.add(ambientLight);
+        
+        const dirLight = new THREE.DirectionalLight(0xffffff, 0.8);
+        dirLight.position.set(-5, 8, 5);
+        scene.add(dirLight);
+
+        const pageWidth = 2.5;
+        const pageHeight = 3.5;
+
+        const imgCover = "https://s41.ax1x.com/2026/11/22/pnLU9Ff.png";
+        const imgPage1 = "https://s41.ax1x.com/2026/11/22/pnLNXyd.png";
+        const imgPage2 = "https://s41.ax1x.com/2026/11/22/pnLNxeI.png";
+        const imgPage3 = "https://s41.ax1x.com/2026/11/22/pnLNzwt.png";
+        const imgPage4 = "https://s41.ax1x.com/2026/11/22/pnLUSTP.png";
+        const imgBackCover = "https://s41.ax1x.com/2026/11/22/pnLNjOA.png";
+
+        const loader = new THREE.TextureLoader();
+        loader.crossOrigin = 'Anonymous';
+
+        // ==========================================
+        // 核心：圆柱面映射 (Cylindrical Mapping)
+        // ==========================================
+        const vertexShader = `
+            uniform float uRotationY;
+            varying vec2 vUv;
+            varying vec3 vNormal;
+            
+            void main() {
+                vUv = uv;
+                vec3 pos = position;
+                
+                float W = ${pageWidth.toFixed(2)};
+                float xRatio = pos.x / W;
+                
+                // 翻页进度 0 到 1
+                float rotProgress = abs(uRotationY) / 3.14159;
+                
+                // 弯曲弧度：中间最强，两头归零。设为 1.3 弧度，柔软但不会卷成圆柱。
+                float theta = sin(rotProgress * 3.14159) * 1.3; 
+                float dir = uRotationY > 0.0 ? 1.0 : -1.0;
+                
+                vec3 normal = vec3(0.0, 0.0, 1.0);
+
+                if (theta > 0.01) {
+                    // 圆弧半径：保持纸张的总弧长不变
+                    float R = W / theta;
+                    
+                    // 当前顶点对应的圆心角
+                    float angle = xRatio * theta;
+                    
+                    // 核心：保持弧长的圆柱面映射，X轴会自然收缩
+                    pos.x = R * sin(angle);
+                    pos.z = R * (1.0 - cos(angle)) * dir;
+                    
+                    // 轻微的重力下坠，增加软度（不影响拉伸）
+                    pos.y -= sin(xRatio * 3.14159) * 0.05 * sin(rotProgress * 3.14159);
+                    
+                    // 计算法线（垂直于圆弧切线）
+                    normal = normalize(vec3(-sin(angle) * dir, 0.0, cos(angle)));
+                }
+
+                vNormal = normalize(normalMatrix * normal);
+                gl_Position = projectionMatrix * modelViewMatrix * vec4(pos, 1.0);
+            }
+        `;
+
+        const fragmentShader = `
+            uniform sampler2D uFrontTexture;
+            uniform sampler2D uBackTexture;
+            varying vec2 vUv;
+            varying vec3 vNormal;
+            
+            void main() {
+                vec4 texColor;
+                vec3 normal = normalize(vNormal);
+
+                if (gl_FrontFacing) {
+                    texColor = texture2D(uFrontTexture, vUv);
+                } else {
+                    texColor = texture2D(uBackTexture, vec2(1.0 - vUv.x, vUv.y));
+                    normal = -normal; 
+                }
+                
+                // 模拟光照方向
+                vec3 lightDir = normalize(vec3(-0.6, 0.8, 0.6)); 
+                float diff = max(dot(normal, lightDir), 0.0);
+                
+                // 纸张背光面会稍微变暗，形成立体阴影
+                float lightIntensity = 0.7 + 0.3 * diff;
+                
+                gl_FragColor = vec4(texColor.rgb * lightIntensity, 1.0);
+            }
+        `;
+
+        function createSheet(frontUrl, backUrl) {
+            // 使用较多的 X 分段，让圆柱面更平滑
+            const geometry = new THREE.PlaneGeometry(pageWidth, pageHeight, 64, 1);
+            geometry.translate(pageWidth / 2, 0, 0); 
+
+            const frontTex = loader.load(frontUrl);
+            const backTex = loader.load(backUrl);
+
+            const material = new THREE.ShaderMaterial({
+                vertexShader: vertexShader,
+                fragmentShader: fragmentShader,
+                uniforms: {
+                    uFrontTexture: { value: frontTex },
+                    uBackTexture: { value: backTex },
+                    uRotationY: { value: 0.0 }
+                },
+                side: THREE.DoubleSide,
+                transparent: false,
+                depthWrite: true
+            });
+
+            const mesh = new THREE.Mesh(geometry, material);
+            const pivot = new THREE.Group();
+            pivot.add(mesh);
+            return { pivot, material };
+        }
+
+        const pages = [];
+        pages.push(createSheet(imgCover, imgPage1));
+        pages.push(createSheet(imgPage2, imgPage3));
+        pages.push(createSheet(imgPage4, imgBackCover));
+
+        const totalSheets = pages.length;
+
+        function updateLayers() {
+            pages.forEach((page, idx) => {
+                const isLeft = Math.abs(page.pivot.rotation.y) > Math.PI / 2;
+                const mesh = page.pivot.children[0];
+                
+                if (isLeft) {
+                    page.pivot.position.z = idx * 0.01;
+                    mesh.renderOrder = idx + 1;
+                } else {
+                    page.pivot.position.z = (totalSheets - 1 - idx) * 0.01;
+                    mesh.renderOrder = totalSheets - idx;
+                }
+            });
+        }
+
+        pages.forEach(page => scene.add(page.pivot));
+        updateLayers();
+
+        let currentFlipIndex = 0;
+        let isAnimating = false;
+
+        function updateButtons() {
+            document.getElementById('prevBtn').disabled = isAnimating || currentFlipIndex <= 0;
+            document.getElementById('nextBtn').disabled = isAnimating || currentFlipIndex >= totalSheets;
+        }
+
+        function flipNext() {
+            if (isAnimating || currentFlipIndex >= totalSheets) return;
+            isAnimating = true;
+            updateButtons();
+
+            const currentSheet = pages[currentFlipIndex];
+            
+            // 恢复 power2.inOut，让翻页有实物感和重量感
+            gsap.to(currentSheet.pivot.rotation, {
+                y: -Math.PI,
+                duration: 1.2, 
+                ease: "power2.inOut", 
+                onUpdate: () => {
+                    currentSheet.material.uniforms.uRotationY.value = currentSheet.pivot.rotation.y;
+                    updateLayers(); 
+                },
+                onComplete: () => {
+                    currentFlipIndex++;
+                    isAnimating = false;
+                    updateButtons();
+                }
+            });
+        }
+
+        function flipPrev() {
+            if (isAnimating || currentFlipIndex <= 0) return;
+            isAnimating = true;
+            updateButtons();
+
+            currentFlipIndex--;
+            const currentSheet = pages[currentFlipIndex];
+            
+            gsap.to(currentSheet.pivot.rotation, {
+                y: 0,
+                duration: 1.2,
+                ease: "power2.inOut",
+                onUpdate: () => {
+                    currentSheet.material.uniforms.uRotationY.value = currentSheet.pivot.rotation.y;
+                    updateLayers();
+                },
+                onComplete: () => {
+                    isAnimating = false;
+                    updateButtons();
+                }
+            });
+        }
+
+        document.getElementById('nextBtn').addEventListener('click', flipNext);
+        document.getElementById('prevBtn').addEventListener('click', flipPrev);
+        updateButtons();
+
+        function animate() {
+            requestAnimationFrame(animate);
+            renderer.render(scene, camera);
+        }
+        animate();
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+    </script>
+</body>
+</html>
